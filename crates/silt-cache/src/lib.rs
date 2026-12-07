@@ -9,10 +9,15 @@
 //! Misses can take the binary lookup fast path (PLAN D9,
 //! [`CacheConfig::with_lookup`]); JSON-RPC stays the fallback for every
 //! lookup failure.
+//!
+//! [`client`] follows the head. A consumer that holds its store at an
+//! earlier block feeds it through [`held::Held`], which keeps reorg notices
+//! from waiting behind the diffs it holds back.
 
 pub mod cache;
 pub mod client;
 pub mod fallback;
+pub mod held;
 pub mod lookup;
 pub mod store;
 

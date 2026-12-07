@@ -171,6 +171,14 @@ deeper than its journal (`reorg_depth`, 64 blocks) or cuts through a
 folded catch-up span. `verify` counts rollbacks and checks every key of
 the dropped blocks it still holds against the node at the fork.
 
+A consumer that holds its store behind the feed (at a block it simulates
+on, or one that another source has state for) must keep reading the feed
+while it holds diffs back. The `Reorg` for a block it stopped at is the
+next frame, and unread it leaves the store on a dropped block with nothing
+later to say so. `silt_cache::held::Held` does this: every frame goes to
+`take` as it arrives, a `Reorg` acts at once on the store and on the diffs
+still waiting, and `advance` applies diffs up to the block to hold at.
+
 ## 7. Roll back
 
 - **To the previous binary:** swap `bin/node.prev` back in, then stop and
