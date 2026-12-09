@@ -23,9 +23,17 @@
 //! After a rollback, every key the dropped blocks touched that the store
 //! still holds is checked against RPC pinned at the fork block.
 //!
-//! RPC calls are retried (3 attempts over ~3 s); a key whose call still
+//! RPC calls are retried (3 attempts over ~1.5 s); a key whose call still
 //! fails — the node restarting, or the block pruned or reorged away —
 //! counts as unverifiable, never as a mismatch.
+//!
+//! A node that publishes at execution (PLAN D15) sends a diff before the
+//! consensus client's `forkchoiceUpdated` makes the block canonical, and
+//! until then its RPC answers "block not found" for that hash: 0.1 s at
+//! the median, over 2 s at p99. So each block's checks wait up to
+//! `--block-wait-secs` for RPC to know the block, asking again every
+//! 100 ms. A block still unknown after that fails fast, one call per key.
+//! The wait is part of the per-block check time.
 //!
 //! Soak metrics: block timestamp → diff received (ms; includes block
 //! propagation and import, the node exposes no commit time), frame bytes,
@@ -35,6 +43,7 @@
 //!
 //! Usage: verify [feed-addr] [rpc-url] [--blocks N] [--hours H]
 //!               [--summary-mins 60] [--evict-after 64] [--concurrency 16]
+//!               [--read-checks N] [--block-wait-secs 12]
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -58,6 +67,8 @@ struct Args {
     concurrency: usize,
     /// D13 read touches checked against RPC per block, per kind.
     read_checks: usize,
+    /// How long a block's checks wait for RPC to know the block (D15).
+    block_wait: Duration,
 }
 
 fn args() -> eyre::Result<Args> {
@@ -70,6 +81,9 @@ fn args() -> eyre::Result<Args> {
         evict_after: silt_cache::DEFAULT_EVICT_AFTER_BLOCKS,
         concurrency: 16,
         read_checks: usize::MAX,
+        // One slot: a block the consensus client has not made the head by
+        // then was most likely passed over.
+        block_wait: Duration::from_secs(12),
     };
     let mut positional = 0;
     let mut it = std::env::args().skip(1);
@@ -82,6 +96,7 @@ fn args() -> eyre::Result<Args> {
             "--evict-after" => a.evict_after = v()?.parse()?,
             "--concurrency" => a.concurrency = v()?.parse()?,
             "--read-checks" => a.read_checks = v()?.parse()?,
+            "--block-wait-secs" => a.block_wait = Duration::try_from_secs_f64(v()?.parse()?)?,
             flag if flag.starts_with("--") => eyre::bail!("unknown flag {flag}"),
             value => {
                 match positional {
@@ -250,31 +265,57 @@ enum Check {
     Unverifiable(String),
 }
 
-async fn retry<T, F, Fut>(mut call: F) -> Result<T, String>
+/// How often a call is repeated while RPC does not know the block yet.
+const UNKNOWN_BLOCK_POLL: Duration = Duration::from_millis(100);
+
+/// reth's answer for a hash it does not hold as canonical: `-32001`,
+/// "block not found: hash 0x…". An early-published block (PLAN D15) gets it
+/// until `forkchoiceUpdated`.
+fn unknown_block(err: &str) -> bool {
+    err.contains("block not found")
+}
+
+/// Runs an RPC call pinned at a block. A failure is retried twice, after
+/// 0.5 s and 1 s. "Block not found" is not a failure before `known_by`:
+/// the call repeats every [`UNKNOWN_BLOCK_POLL`] until then, and after it
+/// returns at once, since every other key of that block would get the same
+/// answer.
+async fn retry<T, F, Fut>(known_by: Instant, mut call: F) -> Result<T, String>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = eyre::Result<T>>,
 {
-    let mut err = String::new();
-    for attempt in 0..3u64 {
-        match call().await {
+    let mut failures = 0u64;
+    loop {
+        let err = match call().await {
             Ok(v) => return Ok(v),
-            Err(e) => err = e.to_string(),
+            Err(e) => e.to_string(),
+        };
+        if unknown_block(&err) {
+            if Instant::now() >= known_by {
+                return Err(err);
+            }
+            tokio::time::sleep(UNKNOWN_BLOCK_POLL).await;
+            continue;
         }
-        tokio::time::sleep(Duration::from_millis(500 * (attempt + 1))).await;
+        failures += 1;
+        if failures == 3 {
+            return Err(err);
+        }
+        tokio::time::sleep(Duration::from_millis(500 * failures)).await;
     }
-    Err(err)
 }
 
 async fn check_slot(
     rpc: &HttpFallback,
     n: u64,
     pin: &Word,
+    known_by: Instant,
     addr: Addr,
     slot: Word,
     want: Word,
 ) -> Check {
-    match retry(|| rpc.storage_at(&addr, &slot, pin)).await {
+    match retry(known_by, || rpc.storage_at(&addr, &slot, pin)).await {
         Err(e) => Check::Unverifiable(e),
         Ok(got) if got == want => Check::Ok,
         Ok(got) => Check::Mismatch(format!(
@@ -291,10 +332,11 @@ async fn check_account(
     rpc: &HttpFallback,
     n: u64,
     pin: &Word,
+    known_by: Instant,
     addr: Addr,
     want: Option<(Word, u64, Word)>,
 ) -> Check {
-    let got = match retry(|| rpc.account_at(&addr, pin)).await {
+    let got = match retry(known_by, || rpc.account_at(&addr, pin)).await {
         Err(e) => return Check::Unverifiable(e),
         Ok(a) => a,
     };
@@ -578,6 +620,8 @@ async fn main() -> eyre::Result<()> {
                     .into_iter()
                     .filter_map(|(a, s)| Some((a, s, store.slot(&a, &s, fork_number)?)))
                     .collect();
+                // The fork block is canonical: nothing to wait for.
+                let known_by = Instant::now();
                 let checks = held_slots
                     .iter()
                     .map(|&(a, s, v)| {
@@ -585,6 +629,7 @@ async fn main() -> eyre::Result<()> {
                             &rpc,
                             fork_number,
                             &fork_hash,
+                            known_by,
                             a,
                             s,
                             v,
@@ -595,6 +640,7 @@ async fn main() -> eyre::Result<()> {
                             &rpc,
                             fork_number,
                             &fork_hash,
+                            known_by,
                             a,
                             Some(want),
                         ))
@@ -671,13 +717,15 @@ async fn main() -> eyre::Result<()> {
                 let t = Instant::now();
                 let n = diff.number;
                 let pin = diff.hash;
+                // D15: RPC may not know this block yet.
+                let known_by = t + args.block_wait;
                 let mut local = check_local(&store, &diff);
                 let slots = diff.storage.iter().map(|&(a, s, v)| {
-                    futures::future::Either::Left(check_slot(&rpc, n, &pin, a, s, v))
+                    futures::future::Either::Left(check_slot(&rpc, n, &pin, known_by, a, s, v))
                 });
                 let accounts = diff.accounts.iter().map(|(a, c)| {
                     let want = c.as_ref().map(|c| (c.balance, c.nonce, c.code_hash));
-                    futures::future::Either::Right(check_account(&rpc, n, &pin, *a, want))
+                    futures::future::Either::Right(check_account(&rpc, n, &pin, known_by, *a, want))
                 });
                 // D13 read touches, at most `--read-checks` of each kind.
                 let read_slots =
@@ -685,7 +733,9 @@ async fn main() -> eyre::Result<()> {
                         .iter()
                         .take(args.read_checks)
                         .map(|&(a, s, v)| {
-                            futures::future::Either::Left(check_slot(&rpc, n, &pin, a, s, v))
+                            futures::future::Either::Left(check_slot(
+                                &rpc, n, &pin, known_by, a, s, v,
+                            ))
                         });
                 let read_accounts =
                     diff.read_accounts
@@ -693,7 +743,9 @@ async fn main() -> eyre::Result<()> {
                         .take(args.read_checks)
                         .map(|(a, c)| {
                             let want = Some((c.balance, c.nonce, c.code_hash));
-                            futures::future::Either::Right(check_account(&rpc, n, &pin, *a, want))
+                            futures::future::Either::Right(check_account(
+                                &rpc, n, &pin, known_by, *a, want,
+                            ))
                         });
                 let results: Vec<Check> = futures::stream::iter(
                     slots.chain(accounts).chain(read_slots).chain(read_accounts),
