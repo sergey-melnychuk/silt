@@ -1,8 +1,8 @@
 //! silt wire protocol: node-agnostic state-diff frames + codec + framing.
 //!
 //! Dependency-free types (PLAN.md D4): raw byte arrays and integers only.
-//! Adapters on each side map to native types (alloy in the wrapper, yevm or
-//! anything else in consumers). Frames are postcard-encoded, length-prefixed
+//! Adapters on each side map to native types (alloy in the wrapper, a
+//! consumer's own in consumers). Frames are postcard-encoded, length-prefixed
 //! (u32 LE). Version negotiation is exact-match (v0, D1). The lookup fast
 //! path (D9) shares the handshake and length prefix but uses a fixed
 //! little-endian layout instead of postcard: see [`lookup`].

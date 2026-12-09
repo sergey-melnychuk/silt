@@ -15,7 +15,7 @@ is drop-to-cold (v0). See `PLAN.md` for the full design and milestones,
 | `silt-wire` | wire types, postcard codec, framing, handshake; the binary lookup + proof layout (`lookup`) | no |
 | `silt-node` | library any reth node installs: the feed ExEx + TCP publisher, lookup + proof server, `silt_multiproof` RPC | pinned v2.11.0 (`b9abbcc`) |
 | `silt-exex` | thin binary: stock reth (its evm2 executor, features and profiles) with silt-node installed | pinned v2.11.0 (`b9abbcc`) |
-| `silt-cache` | subscriber, cache, lookup client, RPC fallback, Chain-shaped API (+ optional `yevm` adapter) | no |
+| `silt-cache` | subscriber, cache, lookup client, RPC fallback, Chain-shaped API | no |
 
 ## Run
 
@@ -106,7 +106,8 @@ let cfg = CacheConfig::new("http://node:8545")
     .with_lookup("node:8586"); // misses over D9; eth_* RPC on any failure
 let (cache, mut heads) = silt_cache::Cache::connect(cfg);
 // cache.account(&addr) / cache.storage(&addr, &slot) / cache.head(n)
-// feature "yevm": Executor::run(&tx, &head, &mut overlay(), &*cache)
+// An executor reads its state through these: the consumer maps them onto
+// its executor's own state trait (silt knows no executor, PLAN D17).
 ```
 
 ## Installing silt in another reth node
@@ -132,11 +133,14 @@ That gives the feed (published once blocks are canonical), lookups and
 `silt_multiproof`. Two more steps give what `silt-exex` has (its `main` is
 the full example):
 
-- **Read touches (PLAN D13/D16):** on the stock executor, use
+- **Read touches (PLAN D13/D16/D17):** on the stock executor, use
   `silt_node::evm::SiltExecutorBuilder` as the components' executor (reth's
   own EVM config, recording what each payload's block reads). A node with
-  its own executor reports through `silt_node::reads::ReadTouchSink`
-  instead. Either way, pass the sink to `run_exex_with`.
+  its own executor wraps that executor's EVM config the same way:
+  `SiltEvmConfig::new(its_config, Some(sink))` takes any `ConfigureEvm`
+  that is also a `ConfigureEngineEvm<ExecutionData>`, so its executor
+  builder returns the wrapped config. Either way, pass the sink to
+  `run_exex_with`.
 - **Publishing at execution (D15):** pass `early::channel()`'s receiver to
   `run_exex_with` and, after launch, forward
   `handle.node.add_ons_handle.engine_events.new_listener()` with
@@ -144,8 +148,8 @@ the full example):
 
 The host must build against the same reth as silt (the workspace pin): one
 binary can't link two reth versions. silt pins reth v2.11.0 (`b9abbcc`)
-and mirrors its `[patch]` set; yevm-node pins the same, so it can depend on
-silt-node as-is. `run_exex` needs Ethereum primitives
+and mirrors its `[patch]` set; a host pins the same rev, mirrors the same
+patches, and depends on silt-node as-is. `run_exex` needs Ethereum primitives
 and `ChainSpec` (`NodeTypes<Primitives = EthPrimitives, ChainSpec =
 ChainSpec>`); the lookup server only needs the node's provider.
 
@@ -181,11 +185,12 @@ ChainSpec>`); the lookup server only needs the node's provider.
   `GapTooOld` by a span's end rather than its start, and the client now
   applies an overlapping span (`client::continuity`) instead of dropping
   to cold.
-- M2 replay check (yevm adapter): `replay` (silt-cache example, feature
-  `yevm`) runs each new block's transactions through yevm's `Executor` on
-  a `Cache` that holds the parent state (`Cache::from_store`: the tool
-  feeds the store itself and applies diff N only after block N ran), and
-  compares status, gas and created address with the node's receipts.
+- M2 replay check: a consumer's tool (yevm's `silt-replay`; it lived here
+  as the `replay` example until D17) runs each new block's transactions
+  through its executor on a `Cache` that holds the parent state
+  (`Cache::from_store`: the tool feeds the store itself and applies diff N
+  only after block N ran), and compares status, gas and created address
+  with the node's receipts.
   Live (2026-11-17): 20 mainnet blocks, 6,690 transactions, 0 mismatches,
   0 errors; block replay p50 1.0 s with the store starting cold (max 14 s,
   while `trie-follow` ran alongside).
@@ -217,9 +222,9 @@ ChainSpec>`); the lookup server only needs the node's provider.
   at the fork. Diff received p50 2.3 s / p99 7.0 s after the block's
   timestamp, ~260 KB per block. A node restart (2026-11-18) kept the diff
   stream continuous.
-- M6 simulation latency vs reth's database (in progress): the same yevm
+- M6 simulation latency vs reth's database (in progress): the same
   executor and transactions on silt's cache and on reth's read-only
-  datadir (`sim-bench`, yevm-reth). All 6,443 transactions so far have
+  datadir (yevm's `sim-bench`). All 6,443 transactions so far have
   identical outcomes. Whole blocks are faster on silt (p50 75 vs 79 ms,
   worst 136 vs 231 ms). A transaction served from the cache takes 11 µs
   against reth's 69 µs, but each miss costs a ~150 µs round trip to the
@@ -233,13 +238,13 @@ or a private network only.
 
 ## Upgrades
 
-silt's reth pin follows yevm-node's (`yevm-reth/Cargo.toml`): a host must
-build against the same reth as silt-node, and yevm only moves forward. The
-pin is the `reth-ethereum`/`reth-stages-types` rev in the root
-`Cargo.toml`'s `[workspace.dependencies]`, shared by silt-node and
-silt-exex. Bumping:
+silt sets the reth pin and its hosts follow (PLAN D17): a host must build
+against the same reth as silt-node, so a reth bump lands here first and a
+host moves to it together with its silt rev. The pin is the
+`reth-ethereum`/`reth-stages-types` rev in the root `Cargo.toml`'s
+`[workspace.dependencies]`, shared by silt-node and silt-exex. Bumping:
 
-1. Change the rev (or tag) to yevm's.
+1. Change the rev (or tag).
 2. Diff the `[patch]` section of reth's root `Cargo.toml` at the new rev
    against silt's root `Cargo.toml` and mirror it — Cargo does not apply a
    dependency's patches.

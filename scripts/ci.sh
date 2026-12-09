@@ -7,24 +7,18 @@ cd "$(dirname "$0")/.."
 
 cargo fmt --all -- --check
 cargo clippy -p silt-wire -p silt-cache --all-targets -- -D warnings
-cargo clippy -p silt-cache --features yevm --all-targets -- -D warnings
 cargo clippy -p silt-cache --features trie --all-targets -- -D warnings
 cargo test -p silt-wire -p silt-cache
-cargo test -p silt-cache --features yevm
 cargo test -p silt-cache --features trie
 
 # D4 dependency boundaries:
-# - wire: no reth, no yevm, ever.
-if cargo tree -p silt-wire --prefix none | awk '{print $1}' | grep -qiE '^(reth|yevm)'; then
-  echo "FAIL: silt-wire grew a reth/yevm dependency"; exit 1
+# - wire: no reth, ever.
+if cargo tree -p silt-wire --prefix none | awk '{print $1}' | grep -qiE '^reth'; then
+  echo "FAIL: silt-wire grew a reth dependency"; exit 1
 fi
-# - cache (default features): no reth, no yevm.
-if cargo tree -p silt-cache --prefix none | awk '{print $1}' | grep -qiE '^(reth|yevm)'; then
-  echo "FAIL: silt-cache default features grew a reth/yevm dependency"; exit 1
-fi
-# - cache (+yevm): yevm allowed, reth still forbidden.
-if cargo tree -p silt-cache --features yevm --prefix none | awk '{print $1}' | grep -qiE '^reth'; then
-  echo "FAIL: silt-cache (+yevm) grew a reth dependency"; exit 1
+# - cache (default features): no reth.
+if cargo tree -p silt-cache --prefix none | awk '{print $1}' | grep -qiE '^reth'; then
+  echo "FAIL: silt-cache default features grew a reth dependency"; exit 1
 fi
 
 # - cache (+trie): mpt-core allowed, reth still forbidden.

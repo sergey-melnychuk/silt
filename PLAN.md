@@ -11,9 +11,9 @@ host binary's):
 | `silt-cache` | Consumer: subscribes, maintains a coherent chain-state cache; misses go to the lookup fast path (D9), falling back to `eth_*` RPC | wire, HTTP JSON-RPC client; **no reth** |
 
 The cache exposes its own Chain-*shaped* async API (whole-account read,
-storage-slot read, head/block by number — the same semantic surface yevm's
-`Chain` trait wants); an optional feature-gated adapter maps it 1:1 onto
-yevm's trait. The core crate has **no yevm dependency**.
+storage-slot read, head/block by number): what an executor asks of its
+state source. silt depends on no executor but reth's own (D17); a consumer
+maps the API onto its executor's state trait in its own code.
 
 ## 0. Fixed design decisions
 
@@ -39,9 +39,10 @@ yevm's trait. The core crate has **no yevm dependency**.
   journal.
 - **D4 — Wire types are dependency-free primitives** (`[u8;20]`, `[u8;32]`,
   `u64`, `Vec<u8>`). Each side adapts to its native types (alloy in the
-  wrapper, yevm/whatever in consumers). CI enforces the dependency
-  boundaries (tree check: `reth*` only under `silt-node`/`silt-exex`; `yevm*`
-  only behind the cache's optional adapter feature).
+  wrapper, a consumer's own in consumers). CI enforces the dependency
+  boundaries (tree check: `reth*` only under `silt-node`/`silt-exex`).
+  **Amended (2026-12-09, D17): the cache's optional `yevm` adapter feature
+  is gone; no silt crate depends on yevm.**
 - **D5 — Ack discipline:** the ExEx emits `FinishedHeight` only after the
   frame is in its local bounded spool (ring, default 128 blocks), never
   gated on subscriber liveness — reth retains un-acked notifications in
@@ -71,6 +72,7 @@ yevm's trait. The core crate has **no yevm dependency**.
   must build against that same reth (one binary can't mix reth versions),
   so the pin follows yevm-node's reth rev (currently v2.11.0, `b9abbcc`) and only
   moves forward with it.
+  **Amended (2026-12-09, D17): silt sets the pin and its hosts follow it.**
 - **D8 — Path-directed multiproofs ride reth's RPC server, not the feed.**
   Resolving a partial trie's stubs (mpt-lab PTRIE.md §8) needs proofs for
   **pre-hashed** trie keys so the caller can steer the walk to a chosen
@@ -584,6 +586,26 @@ yevm's trait. The core crate has **no yevm dependency**.
     reads (`ReadTouchSink::put_deferred`). The conversion to wire values
     and the per-block cap run when the ExEx takes them.
   - **Wire.** Unchanged. `VERSION` stays 2.
+- **D17 — silt knows no executor but reth's (2026-12-09; the user's
+  decision).** silt extends a reth node; which executor that node runs is
+  the node's business. No silt crate depends on yevm, with any feature.
+  - **Out of silt-cache:** the `yevm` feature, with its `Chain` adapter,
+    the `sim` timing module and the `replay` and `sim` examples. They are
+    consumer code and live with the consumer: yevm's `yevm-node` crate
+    (`SiltChain`, `sim`, and the tools `silt-replay`, `silt-sim` and
+    `sim-bench`). The cache keeps its Chain-shaped API (T2.4), which is
+    all an adapter needs: the move changed no public item of silt-cache.
+  - **Read touches on any executor.** `SiltEvmConfig<C>` wraps any reth
+    EVM configuration (`ConfigureEvm` that is also
+    `ConfigureEngineEvm<ExecutionData>`), `EthEvmConfig` by default. It
+    hands every method to the inner configuration and puts `Recording` in
+    front of the database of the EVM the engine executes a payload with
+    (D16's ticket, unchanged). A node with another executor wraps that
+    executor's configuration; it needs no recorder of its own.
+  - **The reth pin is silt's.** A host builds against silt's reth rev, so
+    a reth bump lands here first and the host follows with its silt rev
+    (D7 had it the other way round).
+  - **Wire.** Unchanged. `VERSION` stays 2.
 
 ## 1. Architecture
 
@@ -601,7 +623,7 @@ yevm's trait. The core crate has **no yevm dependency**.
  └───────────────────────────────────────┘  :8586    │ │ eth_* RPC fallback ◀┘│ │
                                                      │ └──────────┬───────────┘ │
                                                      │   Chain-shaped API       │
-                                                     │   (+ optional yevm impl) │
+                                                     │   (adapter: consumer's)  │
                                                      └──────────────────────────┘
 ```
 
@@ -766,6 +788,9 @@ observed by a subscriber (dedupe works).
   cache, so `Executor::run(tx, head, &mut cache.overlay(), &cache)`
   works out of the box. Core crate
   still compiles without yevm.
+  **Amended (2026-12-09, D17): the `yevm` feature left silt-cache; the
+  adapter is `SiltChain` in yevm's `yevm-node` crate, and G2.3's replay is
+  its `silt-replay`.**
 - **T2.5** Drop-to-cold (D12: a `Reorg` frame rolls back first, and
   drops only if it can't): on Reorg frame / parent mismatch / `GapTooOld` /
   decode error → clear store, resubscribe at tip, emit `ChainBreak` so the
@@ -962,6 +987,11 @@ patches silt-cache's yevm dependency to the local path so both sides share
 one `Chain` trait. The B2 task goes in yevm-node behind a flag. D4 is
 unchanged: silt's library crates stay free of reth and yevm.
 
+**Amended (2026-12-09, D17):** all of it lives in yevm's `yevm-node` crate:
+`sim-bench` (A + B1), the standalone side A (`silt-sim`), the timing module
+and the B2 task. That crate depends on silt-cache and silt-node; silt has
+no yevm dependency, so nothing is patched to keep one `Chain` trait.
+
 **Gates:**
 - **G6.1** Every sim gives the same result on A and on B; a difference voids
   the latency comparison for that transaction.
@@ -984,7 +1014,7 @@ unchanged: silt's library crates stay free of reth and yevm.
 | F5 | Client, reconnect, chain validation | M2 |
 | F6 | Store + apply path + provenance bit | M2 |
 | F7 | RPC lazy fallback, whole-account, single-flight | M2 |
-| F8 | Chain-shaped API + optional yevm adapter | M2 |
+| F8 | Chain-shaped API (the adapter is the consumer's, D17) | M2 |
 | F9 | Drop-to-cold + eviction | M2 |
 | F10 | Observability (heartbeats, per-block line, break ERRORs) | M1/M2 |
 | F11 | Equivalence verifier + soak | M3 |
@@ -1012,7 +1042,8 @@ unchanged: silt's library crates stay free of reth and yevm.
    retained, what is replayed on restart).
 5. yevm `main` SHA to pin for the adapter feature; `Chain` trait exact
    signatures (known today: `get/acc/code/nonce/balance/head/block`,
-   async, whole-`Account` resolution).
+   async, whole-`Account` resolution). (Moot since D17: the adapter
+   lives with the consumer.)
 6. postcard vs bincode final call (postcard assumed: compact, no_std-clean,
    deterministic).
 

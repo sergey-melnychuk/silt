@@ -2,9 +2,9 @@
 //! with standard `eth_*` RPC as the always-available fallback (PLAN M2).
 //!
 //! Chain-shaped API (PLAN T2.4): whole-account reads, storage-slot reads,
-//! heads, raw blocks — the same semantic surface yevm's `Chain` trait
-//! wants; the optional `yevm` feature ships the 1:1 adapter plus an
-//! `overlay()` helper (`Chain` & `State` walk together).
+//! heads, raw blocks — what an executor asks of its state source. The
+//! crate knows no executor (PLAN D17): a consumer maps these reads onto its
+//! own executor's state trait in its own code.
 //!
 //! Misses can take the binary lookup fast path (PLAN D9,
 //! [`CacheConfig::with_lookup`]); JSON-RPC stays the fallback for every
@@ -20,12 +20,6 @@ pub mod fallback;
 pub mod held;
 pub mod lookup;
 pub mod store;
-
-#[cfg(feature = "yevm")]
-pub mod adapter;
-
-#[cfg(feature = "yevm")]
-pub mod sim;
 
 #[cfg(feature = "trie")]
 pub mod trie;

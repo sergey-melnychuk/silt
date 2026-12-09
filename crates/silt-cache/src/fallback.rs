@@ -40,8 +40,9 @@ impl AccountMeta {
 
 #[async_trait::async_trait]
 pub trait Fallback: Send + Sync + 'static {
-    /// Whole account at the given block hash (balance + nonce + code: the
-    /// yevm-notes finding — account-ish misses always want all of it).
+    /// Whole account at the given block hash (balance + nonce + code: a
+    /// miss on any of them is followed by the others, so one answer has
+    /// all of it).
     async fn account_at(&self, addr: &Addr, block_hash: &Word) -> eyre::Result<RpcAccount>;
     async fn storage_at(&self, addr: &Addr, slot: &Word, block_hash: &Word) -> eyre::Result<Word>;
     /// Header by number (fallback for heads outside the ring); `None` block

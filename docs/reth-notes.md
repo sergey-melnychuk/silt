@@ -1,7 +1,7 @@
 # reth v2.11.0 ExEx API notes (T1.0 VERIFY)
 
-Verified against the pinned rev source: the reth `v2.11.0` tag (`b9abbcc`),
-the rev yevm-node pins. File references are into that rev. (Originally
+Verified against the pinned rev source: the reth `v2.11.0` tag
+(`b9abbcc`). File references are into that rev. (Originally
 verified at v2.5.1; re-verified line-by-line after the 2.8.1, 2.10.0,
 2.10.1, `46731e9` and v2.11.0 bumps. `46731e9` was 35 commits past where
 the `v2.10.1` tag branched off; v2.11.0 is 59 commits past `46731e9`, which
@@ -20,8 +20,8 @@ tables, `NIPPY_JAR_VERSION` 1 and the reth-core codecs pin are unchanged.)
 - **Patches (new in 2.10)**: reth's root `Cargo.toml:675-684` `[patch]`es
   evm2 (2.10.0: the pre-transfer `DaniPopes/evm2` URL; v2.10.1:
   `www.github.com/alloy-rs/evm2` at rev `01df8f6`; `46731e9`: back to
-  `DaniPopes/evm2` at rev `37fb326`; v2.11.0: the same fork at `66687c1`,
-  the same patches yevm's root `Cargo.toml` carries) and the
+  `DaniPopes/evm2` at rev `37fb326`; v2.11.0: the same fork at
+  `66687c1`) and the
   `reth-core` crates (`reth-codecs{,-derive}`, `reth-primitives-traits`,
   `reth-rpc-traits`, `reth-zstd-compressors` → `paradigmxyz/reth-core` git
   rev). Cargo ignores a dependency's patches, so silt's root `Cargo.toml`
@@ -210,7 +210,7 @@ behavior is unchanged.
   `ReadOnlyConfig` (`:130`) has pub `db_dir`/`static_files_dir`/
   `rocksdb_dir`/`watch`, `from_datadir` (`:157`) sets `watch: true` (the
   monitored mode). `RayonConfig` (`crates/tasks/src/runtime.rs:101`) has
-  exactly the ten fields yevm-reth's `minimal_runtime()` sets;
+  exactly the ten fields the read-only harness's `minimal_runtime()` sets;
   `RuntimeConfig::with_tokio` (`:248`). v2.10.0 and v2.10.1 readers opened
   the `46731e9` datadir without complaint. v2.11.0 changes no storage
   format (see the top), so the same holds for it.

@@ -1,13 +1,19 @@
-//! Read touches on reth's stock executor (PLAN D16).
+//! Read touches on the node's executor (PLAN D16, D17).
 //!
-//! [`SiltEvmConfig`] is reth's own Ethereum EVM configuration
-//! ([`EthEvmConfig`], evm2) with one addition: the EVM the engine executes a
-//! payload with reads its state through a [`Recording`] database, which
-//! notes every account and slot the block loads from below evm2's own
-//! state, with its value, and files them in the [`ReadTouchSink`] when the
-//! EVM is dropped (the end of the block's execution). Everything else —
-//! environments, contexts, executors, block building, prewarming and its
-//! result reuse, the precompile cache, the JIT — is the inner config's.
+//! [`SiltEvmConfig`] wraps a reth EVM configuration, by default reth's own
+//! Ethereum one ([`EthEvmConfig`], evm2), with one addition: the EVM the
+//! engine executes a payload with reads its state through a [`Recording`]
+//! database, which notes every account and slot the block loads from below
+//! the EVM's own state, with its value, and files them in the
+//! [`ReadTouchSink`] when the EVM is dropped (the end of the block's
+//! execution). Everything else — environments, contexts, executors, block
+//! building, prewarming and its result reuse, the precompile cache, the
+//! JIT — is the inner config's.
+//!
+//! The wrapper uses nothing but reth's [`ConfigureEvm`] and
+//! [`ConfigureEngineEvm`], so a node that runs another executor wraps that
+//! executor's configuration the same way (D17). silt knows no executor but
+//! reth's own.
 //!
 //! Which EVM records: [`ConfigureEngineEvm::context_for_payload`] (only the
 //! engine's payload validator calls it) leaves a ticket for the payload's
@@ -29,49 +35,49 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use alloy_eips::Decodable2718;
-use alloy_primitives::{Address, B256, Bytes, U256};
+use alloy_primitives::{Address, B256, U256};
+use reth_ethereum::EthPrimitives;
 use reth_ethereum::chainspec::ChainSpec;
+use reth_ethereum::evm::EthEvmConfig;
 use reth_ethereum::evm::primitives::cached::{AccountInfo, Bytecode};
 use reth_ethereum::evm::primitives::precompile_cache::PrecompileCacheMap;
 use reth_ethereum::evm::primitives::{
-    ConfigureEngineEvm, ConfigureEvm, Database, EvmEnvFor, EvmFor, ExecutableTxIterator,
-    ExecutionCtxFor, JitBackend, NextBlockEnvAttributes, SpecFor, TxExecutionResultFor,
+    ConfigureEngineEvm, ConfigureEvm, Database, EvmEnv, EvmEnvFor, EvmFor, ExecutableTxIterator,
+    ExecutionCtxFor, IntoTxEnv, JitBackend, SpecFor, TxEnvFor, TxExecutionResultFor,
     TxResultWithStateFor,
 };
-use reth_ethereum::evm::{EthEvmConfig, ExecutableRecoveredTx};
 use reth_ethereum::node::EthereumExecutorBuilder;
 use reth_ethereum::node::api::{FullNodeTypes, NodeTypes};
 use reth_ethereum::node::builder::{BuilderContext, components::ExecutorBuilder};
-use reth_ethereum::primitives::{Header, SealedBlock, SealedHeader, SignedTransaction};
+use reth_ethereum::primitives::{BlockTy, HeaderTy, SealedBlock, SealedHeader, TxTy};
 use reth_ethereum::rpc::types::engine::ExecutionData;
-use reth_ethereum::storage::errors::any::AnyError;
-use reth_ethereum::{Block, EthPrimitives, TransactionSigned};
 use silt_wire::{AccountChange, KECCAK_EMPTY};
 
 use crate::reads::{ReadTouchSink, ReadValues, Ticket};
 
-/// Reth's stock Ethereum EVM configuration, recording the engine's read
-/// touches into `reads` (see the module docs). Without a sink it is the
-/// inner config, unchanged.
+/// An EVM configuration recording the engine's read touches into `reads`
+/// (see the module docs): `inner` is reth's stock Ethereum one unless the
+/// host runs another. Without a sink it is the inner config, unchanged.
 #[derive(Debug, Clone)]
-pub struct SiltEvmConfig {
+pub struct SiltEvmConfig<C = EthEvmConfig> {
     /// Everything but the recording.
-    pub inner: EthEvmConfig,
+    pub inner: C,
     reads: Option<Arc<ReadTouchSink>>,
 }
 
-impl SiltEvmConfig {
-    pub fn new(inner: EthEvmConfig, reads: Option<Arc<ReadTouchSink>>) -> Self {
+impl<C> SiltEvmConfig<C> {
+    pub fn new(inner: C, reads: Option<Arc<ReadTouchSink>>) -> Self {
         Self { inner, reads }
     }
+}
 
+impl<C: ConfigureEvm> SiltEvmConfig<C> {
     /// The sink and this thread's ticket, if the engine left one for this
     /// EVM's block.
-    fn claim(&self, evm_env: &EvmEnvFor<Self>) -> Option<(Arc<ReadTouchSink>, Ticket)> {
+    fn claim(&self, evm_env: &EvmEnvFor<C>) -> Option<(Arc<ReadTouchSink>, Ticket)> {
         let sink = self.reads.as_ref()?;
         let ticket = ReadTouchSink::claim_ticket()?;
-        if evm_env.block.number != U256::from(ticket.number) {
+        if evm_env.block_env().number != U256::from(ticket.number) {
             sink.mismatched();
             return None;
         }
@@ -106,12 +112,15 @@ where
     }
 }
 
-impl ConfigureEvm for SiltEvmConfig {
-    type Primitives = EthPrimitives;
-    type Error = <EthEvmConfig as ConfigureEvm>::Error;
-    type NextBlockEnvCtx = NextBlockEnvAttributes;
-    type BlockExecutorFactory = <EthEvmConfig as ConfigureEvm>::BlockExecutorFactory;
-    type BlockAssembler = <EthEvmConfig as ConfigureEvm>::BlockAssembler;
+/// Every method an inner config can answer differently from the trait's
+/// defaults is handed to it; the rest of the trait's defaults build on
+/// these.
+impl<C: ConfigureEvm> ConfigureEvm for SiltEvmConfig<C> {
+    type Primitives = C::Primitives;
+    type Error = C::Error;
+    type NextBlockEnvCtx = C::NextBlockEnvCtx;
+    type BlockExecutorFactory = C::BlockExecutorFactory;
+    type BlockAssembler = C::BlockAssembler;
 
     fn block_executor_factory(&self) -> &Self::BlockExecutorFactory {
         self.inner.block_executor_factory()
@@ -121,21 +130,21 @@ impl ConfigureEvm for SiltEvmConfig {
         self.inner.block_assembler()
     }
 
-    fn evm_env(&self, header: &Header) -> Result<EvmEnvFor<Self>, Self::Error> {
+    fn evm_env(&self, header: &HeaderTy<C::Primitives>) -> Result<EvmEnvFor<Self>, Self::Error> {
         self.inner.evm_env(header)
     }
 
     fn next_evm_env(
         &self,
-        parent: &Header,
-        attributes: &NextBlockEnvAttributes,
+        parent: &HeaderTy<C::Primitives>,
+        attributes: &Self::NextBlockEnvCtx,
     ) -> Result<EvmEnvFor<Self>, Self::Error> {
         self.inner.next_evm_env(parent, attributes)
     }
 
     fn context_for_block<'a>(
         &self,
-        block: &'a SealedBlock<Block>,
+        block: &'a SealedBlock<BlockTy<C::Primitives>>,
     ) -> Result<ExecutionCtxFor<'a, Self>, Self::Error>
     where
         Self: 'a,
@@ -148,10 +157,14 @@ impl ConfigureEvm for SiltEvmConfig {
 
     fn context_for_next_block(
         &self,
-        parent: &SealedHeader,
-        attributes: NextBlockEnvAttributes,
+        parent: &SealedHeader<HeaderTy<C::Primitives>>,
+        attributes: Self::NextBlockEnvCtx,
     ) -> Result<ExecutionCtxFor<'_, Self>, Self::Error> {
         self.inner.context_for_next_block(parent, attributes)
+    }
+
+    fn tx_env(&self, transaction: impl IntoTxEnv<TxEnvFor<Self>>) -> TxEnvFor<Self> {
+        self.inner.tx_env(transaction)
     }
 
     fn with_jit_support_enabled(self, enabled: bool) -> Self
@@ -209,7 +222,7 @@ impl ConfigureEvm for SiltEvmConfig {
 
     fn prewarm_tx_result<'a>(
         &self,
-        tx: &TransactionSigned,
+        tx: &TxTy<C::Primitives>,
         result: TxResultWithStateFor<Self>,
     ) -> Option<TxExecutionResultFor<'a, Self>>
     where
@@ -220,14 +233,17 @@ impl ConfigureEvm for SiltEvmConfig {
 
     fn speculative_next_evm_env(
         &self,
-        parent: &SealedHeader,
+        parent: &SealedHeader<HeaderTy<C::Primitives>>,
         beneficiary: Address,
     ) -> Option<EvmEnvFor<Self>> {
         self.inner.speculative_next_evm_env(parent, beneficiary)
     }
 }
 
-impl ConfigureEngineEvm<ExecutionData> for SiltEvmConfig {
+impl<C> ConfigureEngineEvm<ExecutionData> for SiltEvmConfig<C>
+where
+    C: ConfigureEngineEvm<ExecutionData>,
+{
     fn evm_env_for_payload(&self, payload: &ExecutionData) -> Result<EvmEnvFor<Self>, Self::Error> {
         self.inner.evm_env_for_payload(payload)
     }
@@ -248,21 +264,7 @@ impl ConfigureEngineEvm<ExecutionData> for SiltEvmConfig {
         &self,
         payload: &ExecutionData,
     ) -> Result<impl ExecutableTxIterator<Self>, Self::Error> {
-        // The inner config's, verbatim: its iterator type is opaque and
-        // typed for `EthEvmConfig`, so it can't be handed through.
-        let txs = payload.payload.transactions().clone();
-        let sender_recovery_cache = self.inner.sender_recovery_cache.clone();
-        let convert = move |tx: Bytes| {
-            let tx = TransactionSigned::decode_2718_exact(tx.as_ref()).map_err(AnyError::new)?;
-            let signer = if let Some(cache) = &sender_recovery_cache {
-                cache.recover(&tx)
-            } else {
-                tx.try_recover()
-            }
-            .map_err(AnyError::new)?;
-            Ok::<_, AnyError>(ExecutableRecoveredTx::new(tx.with_signer(signer)))
-        };
-        Ok((txs, convert))
+        self.inner.tx_iterator_for_payload(payload)
     }
 }
 
@@ -396,7 +398,9 @@ pub(crate) fn read_values(
 mod tests {
     use super::*;
     use crate::reads::ReadTouches;
+    use alloy_primitives::Bytes;
     use reth_ethereum::evm::primitives::DynDatabase;
+    use reth_ethereum::primitives::Header;
     use reth_ethereum::rpc::types::engine::{
         ExecutionPayload, ExecutionPayloadSidecar, ExecutionPayloadV1,
     };
