@@ -1005,12 +1005,27 @@ no yevm dependency, so nothing is patched to keep one `Chain` trait.
   Cold start is reported but not gated.
 - **G6.3** The report is committed to `docs/sim-bench.md`.
 
-**Status (2026-12-10):** the A/B1 pairing is measured and reported
-(`docs/sim-bench.md`): 40 blocks, 10,805 transactions, every outcome the
-same on both sides and equal to the chain's receipts (G6.1). Warm, per
-transaction p50 86 against 123 µs and p99 3.7 against 5.0 ms; per bundle
-p50 45 against 70 ms, silt the faster side in 37 of 37 (G6.2 for B1). The
-A/B2 pairing (T6.4) is not measured, so G6.2 and G6.3 are met for B1 only.
+**Status (2026-12-14):** both pairings are measured and reported
+(`docs/sim-bench.md`, G6.3). Every outcome was the same on both sides in
+both (G6.1). G6.2 is met for B1 and, for B2, per bundle only.
+- **A/B1** (2026-12-10; 40 blocks, 10,805 transactions, outcomes also
+  equal to the chain's receipts). Warm, per transaction p50 86 against
+  123 µs and p99 3.7 against 5.0 ms; per bundle p50 45 against 70 ms, silt
+  the faster side in 37 of 37.
+- **A/B2** (2026-12-14; 360 blocks, 86,022 transactions). Warm, per
+  bundle p50 68.4 against 72.4 ms and p99 211 against 214 ms: met. Per
+  transaction p50 100 against 54 µs and p99 5.2 against 4.6 ms: **not
+  met**.
+  - silt is the faster side where its store has all the state a
+    transaction reads: 31% of them, at 0.54 of the node's time. It is the
+    slower side where it must ask the node. A round trip costs 45 to
+    60 µs; the node reads its own state in 1.5 µs.
+  - Pending read touches (D14) reach the store one block too late for a
+    transaction's first simulation.
+  - The store started empty and was still filling after 72 minutes.
+- **Open:** what to do about the per-transaction gate for B2. It needs
+  fewer round trips on a first simulation, or a decision that the bundle
+  result is the one that counts.
 
 ## 4. Feature → milestone matrix
 
