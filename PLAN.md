@@ -888,9 +888,9 @@ mode). G4.4 `lookup-verify` against the live datadir via `lookup-ro`:
 datadir through `lookup-ro` (verify: 0 mismatches over ~8.3k keys, twice;
 single lookups warm p50 54–79 µs / p99 <170 µs, first touch with SSD reads
 p50 0.30–0.77 ms); T4.7 done (2026-11-10, same tests, now in silt-node).
-Still open: the same run in-node, once the node runs silt (silt-exex, or
-a node that installs silt-node) — the harness reads at its state
-frontier, not the node's tip.
+The same run in the node followed on 2026-11-13, at the node's tip
+(`docs/lookup-bench.md`, "In the node"): `lookup-verify` 0 mismatches over
+8,021 and 8,266 keys; single lookups warm p50 118 µs / p99 0.31 ms.
 
 ### M5 — Proofs on the lookup fast path (D10)
 
@@ -928,8 +928,10 @@ one of 1549 account-proof and 517 storage-proof nodes present, the root
 matching. Op 4 vs JSON-RPC p50: block-sized 60.2 vs 67.8 ms, 64 accounts
 4.26 vs 5.46 ms, one account 225 vs 288 µs, one slot 309 vs 404 µs; op 4
 adds 36–61 µs to the walk for small proofs. The depth sweep set
-`proof_max_depth` to 8 (D10). As for M4, the in-node run waits for a node
-that installs silt-node.
+`proof_max_depth` to 8 (D10). The in-node run followed the same day
+(`docs/proof-bench.md`, "In the node"): 0 of 440 answers differ, 0 root
+failures; a block-sized proof warm p50 57.2 ms over op 4 against 89.2 ms
+over JSON-RPC.
 
 ### M6 — Simulation latency vs reth's database
 
@@ -1002,6 +1004,13 @@ no yevm dependency, so nothing is patched to keep one `Chain` trait.
   
   Cold start is reported but not gated.
 - **G6.3** The report is committed to `docs/sim-bench.md`.
+
+**Status (2026-12-10):** the A/B1 pairing is measured and reported
+(`docs/sim-bench.md`): 40 blocks, 10,805 transactions, every outcome the
+same on both sides and equal to the chain's receipts (G6.1). Warm, per
+transaction p50 86 against 123 µs and p99 3.7 against 5.0 ms; per bundle
+p50 45 against 70 ms, silt the faster side in 37 of 37 (G6.2 for B1). The
+A/B2 pairing (T6.4) is not measured, so G6.2 and G6.3 are met for B1 only.
 
 ## 4. Feature → milestone matrix
 
